@@ -66,7 +66,7 @@ export default function LineupPage({ outlook }: { outlook: Outlook | null }) {
               <Notice tone="warn">
                 {data.il_moves.map((m) => (
                   <div key={m.player_id}>
-                    <b>{m.move === "to IL" ? `Move ${m.name} to IL` : `Activate ${m.name} from IL`}</b> — {m.reason}
+                    <b>{m.title}</b> — {m.reason}
                   </div>
                 ))}
               </Notice>

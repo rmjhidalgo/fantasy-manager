@@ -132,6 +132,27 @@ export default function SuggestPage({ outlook }: { outlook: Outlook | null }) {
               </div>
             )}
 
+            {(data.activations ?? []).length > 0 && (
+              <div className="mb-3">
+                <Notice tone="warn">
+                  {data.activations!.map((a) => (
+                    <div key={a.player_id}>
+                      <b>
+                        Activate {a.name} from IL
+                        {a.how === "drop" && a.other && `, drop ${a.other.name}`}
+                        {a.how === "swap" && a.other && `, move ${a.other.name} to IL`}
+                      </b>{" "}
+                      (from {dayLabel(a.first_day)} (US), +{a.gain.toFixed(1)} pts) — {a.games} game{a.games !== 1 && "s"} for you
+                      {a.how === "drop" && a.other && ` vs ${a.other.games} for ${a.other.name} (${a.fpts.toFixed(1)} vs ${a.other.fpts.toFixed(1)} FP/G)`}
+                      {a.how === "swap" && a.other && `; ${a.other.name} is out, so nobody is dropped`}
+                      {a.how === "free" && "; you have a free roster spot, so nobody is dropped"}. Doesn't use an add.{" "}
+                      <YahooLink href={data.team_url}>Team page ↗</YahooLink>
+                    </div>
+                  ))}
+                </Notice>
+              </div>
+            )}
+
             {data.moves.length === 0 ? (
               <Notice tone="ok">
                 <b>Hold.</b>{" "}

@@ -146,7 +146,19 @@ export type LineupDay = {
   }[];
 };
 
-export type IlMove = { player_id: number; name: string; move: "to IL" | "activate"; reason: string };
+export type IlMove = { player_id: number; name: string; move: "to IL" | "activate" | "swap" | "needs drop"; title: string; reason: string };
+
+export type Activation = {
+  player_id: number;
+  name: string;
+  status: string | null;
+  fpts: number;
+  first_day: string;
+  games: number;
+  gain: number;
+  how: "free" | "swap" | "drop";
+  other: { id: number; name: string; fpts: number; status: string | null; games: number } | null;
+};
 
 export type AlertItem = {
   key: string;
@@ -469,6 +481,7 @@ export type Suggestions = {
   untouchable?: number[];
   drop_candidates?: { id: number; name: string; fpts: number }[];
   il_moves: { player_id: number; name: string; status: string }[];
+  activations?: Activation[];
   baseline: number;
   with_moves: number;
   win_before: number | null;

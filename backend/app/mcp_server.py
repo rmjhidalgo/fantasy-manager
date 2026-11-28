@@ -175,6 +175,12 @@ def get_suggested_moves(horizon: Literal["A", "B", "C", "D"] = "A") -> dict:
         "points_without_moves": d["baseline"], "points_with_moves": d["with_moves"],
         "chance_to_win": {"before": d["win_before"], "after": d["win_after"]},
         "il_moves_first": [m["name"] for m in d["il_moves"]],
+        "il_activations": [
+            {"activate": a["name"], "how": {"free": "uses a free roster spot", "swap": "the other player moves into the IL slot",
+                                            "drop": "drop the other player"}[a["how"]],
+             "other": a["other"] and a["other"]["name"], "from": a["first_day"], "gain_points": a["gain"], "uses_an_add": False}
+            for a in d.get("activations", [])
+        ],
         "moves": [
             {"type": m["type"], "add": m["add"]["name"], "add_availability": m["add"]["kind"], "drop": m["drop"] and m["drop"]["name"],
              "from": m["first_day"], "gain_points": m["gain"], "win_chance_change": m["win_change"], "games": m["games"],

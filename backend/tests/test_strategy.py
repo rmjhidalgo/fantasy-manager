@@ -1,5 +1,7 @@
 """Milestone 6 tests: trades, schedule grid, player search/comparison, scouting, scoring profile (made-up data)."""
 
+from datetime import datetime
+
 import pytest
 from fastapi.testclient import TestClient
 from test_moves import NOW, _history, _team_games, _yahoo, small_league  # noqa: F401  (fixture)
@@ -8,6 +10,7 @@ from test_suggest import with_matchup  # noqa: F401  (fixture)
 from app import mcp_server
 from app.db import SessionLocal
 from app.db.models import League
+from app.engine import schedule, strategy, trades
 from app.engine.projections import virtual_id
 from app.engine.strategy import compare_players, player_search, schedule_grid, scoring_profile, scout_opponent
 from app.engine.trades import analyze_trade, find_trades
@@ -108,6 +111,14 @@ def test_strategy_api_and_mcp_tools(two_teams, monkeypatch):
             return client.get(url.replace(mcp_server.API, ""), params=params, headers=headers)
 
         monkeypatch.setattr(mcp_server.httpx, "get", fake_get)
+
+        class _Clock(datetime):  # "this week" and "games left" are worked out from the test week's Monday, whatever today is
+            @classmethod
+            def now(cls, tz=None):
+                return NOW.replace(tzinfo=tz) if tz else NOW
+
+        for module in (trades, strategy, schedule):
+            monkeypatch.setattr(module, "datetime", _Clock)
         for url in ("/api/teams", "/api/schedule", "/api/scouting", "/api/scoring-profile", "/api/trade/find?horizon=A"):
             assert client.get(url).status_code == 200, url
         r = client.post("/api/trade/analyze", json={"other_team": 20, "give": [103], "get": [301], "horizon": "A"})

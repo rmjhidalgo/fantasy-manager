@@ -1,7 +1,7 @@
 """Milestone 4 tests: Suggested Moves (made-up data from test_moves.small_league)."""
 
 import json
-from datetime import date
+from datetime import date, datetime
 
 import pytest
 from test_moves import NOW, _history, _team_games, _yahoo, small_league  # noqa: F401  (fixture)
@@ -118,3 +118,69 @@ def test_suggestion_api(with_matchup):
         assert client.get("/api/untouchables").json() == {"player_ids": [101, 102]}
         a = client.get("/api/suggestions", params={"horizon": "A"}).json()
         assert a["moves"][0]["yahoo_url"].endswith("apid=201")
+
+
+# ---------------------------------------------------------------- activating a player from IL
+
+def _healed_il_player(db, weak_status=None):
+    """'Healer' (25 FP, tagged P) sits in my IL slot; my 3 regular spots are full. FFF plays Tue, Wed and Fri."""
+    from test_moves import WEEK
+
+    _yahoo(db, 104, 4, "Healer", "FFF", "C", slot="IL", status="P")
+    _history(db, 4, "FFF", 25)
+    _team_games(db, "FFF", [WEEK[1], WEEK[2], WEEK[4]])
+    if weak_status:
+        db.get(Player, 103).status = weak_status
+    db.commit()
+
+
+def _lineup_tuesday():
+    from fastapi.testclient import TestClient
+
+    from app.db.models import NbaGame
+    from app.main import app
+
+    with SessionLocal() as db:  # tip-off far in the future, so the game hasn't started whatever today's date
+        db.get(NbaGame, "FFF-2026-11-24").start_utc = datetime(2099, 1, 1)
+        db.commit()
+    with TestClient(app) as client:
+        return client.get("/api/lineup", params={"day": "2026-11-24"}).json()
+
+
+def test_lineup_doesnt_start_il_player_when_roster_is_full(with_matchup):
+    with SessionLocal() as db:
+        _healed_il_player(db)
+    r = _lineup_tuesday()
+    healer = next(p for p in r["players"] if p["player_id"] == 104)
+    assert healer["best_slot"] is None and healer["change"] is None  # starting him would need a drop
+    note = next(m for m in r["il_moves"] if m["player_id"] == 104)
+    assert note["move"] == "needs drop" and "drop a player" in note["reason"]
+
+
+def test_lineup_starts_il_player_by_swapping_with_an_injured_one(with_matchup):
+    with SessionLocal() as db:
+        _healed_il_player(db, weak_status="O")
+    r = _lineup_tuesday()
+    healer = next(p for p in r["players"] if p["player_id"] == 104)
+    assert healer["best_slot"] is not None and healer["change"] == "start"
+    note = next(m for m in r["il_moves"] if m["player_id"] == 104)
+    assert note["move"] == "swap" and "Weak" in note["title"]
+
+
+def test_suggested_moves_activate_il_player_with_a_drop(with_matchup):
+    with SessionLocal() as db:
+        _healed_il_player(db)
+        r = suggest_moves(db, db.get(League, 1), 10, "A", now_utc=NOW)
+    a = r["activations"][0]
+    assert (a["name"], a["how"], a["other"]["name"], a["games"]) == ("Healer", "drop", "Weak", 3)
+    assert a["gain"] > 0
+    assert all(m["drop"] is None or m["drop"]["name"] != "Weak" for m in r["moves"])  # Weak is already gone
+    assert r["budget"] == 3  # activating doesn't use an add
+
+
+def test_suggested_moves_activate_il_player_by_swap(with_matchup):
+    with SessionLocal() as db:
+        _healed_il_player(db, weak_status="O")
+        r = suggest_moves(db, db.get(League, 1), 10, "A", now_utc=NOW)
+    a = r["activations"][0]
+    assert (a["how"], a["other"]["name"]) == ("swap", "Weak")

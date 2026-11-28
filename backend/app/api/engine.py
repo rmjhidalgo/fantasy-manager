@@ -216,6 +216,7 @@ def lineup(day: str | None = None) -> dict:
         sched = Schedule(db, d - timedelta(days=1), d)
         now = datetime.now(UTC).replace(tzinfo=None)
         cands, info = [], {}
+        il_cands: list[Candidate] = []  # players in an IL slot who could play: starting one needs a free roster spot
         open_slots = list(slots)
         locked: dict[int, str] = {}
         for r in roster:
@@ -245,8 +246,43 @@ def lineup(day: str | None = None) -> dict:
                     open_slots.remove(r.slot)
                     locked[r.player_id] = r.slot
             elif g:
-                cands.append(Candidate(r.player_id, p.positions, prob * p.fpts))
+                c = Candidate(r.player_id, p.positions, prob * p.fpts)
+                (il_cands if r.slot in ("IL", "IL+") and prob > 0 else cands).append(c)
+
+        # Activating a player from IL needs a regular roster spot: a free one, or one opened by moving an
+        # injured player into the IL slot he leaves. Otherwise you'd have to drop someone, which isn't a lineup change.
+        positions = settings.get("roster_positions") or []
+        capacity = sum(1 for s in positions if s not in ("IL", "IL+", "NA")) or len(slots) + 3
+        on_regular = [r for r in roster if r.slot not in ("IL", "IL+", "NA")]
+        free = max(0, capacity - len(on_regular))
+        swaps = [r.player_id for r in on_regular if r.player_id in proj and r.player_id not in locked
+                 and (proj[r.player_id].status in LONG_OUT
+                      or (proj[r.player_id].available_from() or d) > d)]
+        il_notes: list[dict] = []
+        blocked: list[Candidate] = []
+        for c in sorted(il_cands, key=lambda c: -c.value):
+            name = proj[c.player_id].name
+            if free > 0:
+                free -= 1
+                cands.append(c)
+            elif swaps:
+                out = swaps.pop(0)
+                cands = [x for x in cands if x.player_id != out]
+                cands.append(c)
+                il_notes.append({"player_id": c.player_id, "name": name, "move": "swap",
+                                 "title": f"Activate {name} from IL and move {proj[out].name} into the IL slot",
+                                 "reason": f"{proj[out].name} is out, so the swap makes room without dropping anyone."})
+            else:
+                blocked.append(c)
         best = optimize_day(open_slots, cands)
+        for c in blocked:
+            gain = optimize_day(open_slots, cands + [c]).expected - best.expected
+            if gain > 0.5:
+                il_notes.append({"player_id": c.player_id, "name": proj[c.player_id].name, "move": "needs drop",
+                                 "title": f"{proj[c.player_id].name} (IL) can't start without a drop",
+                                 "reason": f"He'd add about {gain:.1f} pts to this day's lineup, but your roster is full: "
+                                           "to activate him from IL you'd have to drop a player first. Suggested moves "
+                                           "shows whether that's worth it."})
         best.assignments.update(locked)
         best.expected += sum(info[pid]["expected"] for pid in locked)
         rows = []
@@ -268,17 +304,20 @@ def lineup(day: str | None = None) -> dict:
         # IL moves: long-term injured players taking a regular spot, and healthy players stuck in an IL slot
         il_slots = sum(1 for s in settings.get("roster_positions") or [] if s in ("IL", "IL+"))
         il_used = sum(1 for r in roster if r.slot in ("IL", "IL+"))
-        il_moves = []
+        il_moves = list(il_notes)
+        swapped = {n["player_id"] for n in il_notes}
         for r in roster:
             p = proj.get(r.player_id)
             if not p:
                 continue
             if r.slot in ("IL", "IL+") and p.status not in LONG_OUT | {"D", "Q", "GTD", "P"}:
+                if r.player_id in swapped:
+                    continue
                 il_moves.append({"player_id": r.player_id, "name": p.name, "move": "activate",
-                                 "reason": "No injury tag any more: Yahoo blocks adds/drops until he leaves the IL slot."})
+                                 "title": f"Activate {p.name} from IL", "reason": "No injury tag any more: Yahoo blocks adds/drops until he leaves the IL slot."})
             elif r.slot not in ("IL", "IL+") and p.status in LONG_OUT and il_used < il_slots:
                 il_moves.append({"player_id": r.player_id, "name": p.name, "move": "to IL",
-                                 "reason": f"Tagged {p.status}: an IL slot is free, which opens a roster spot for a pickup."})
+                                 "title": f"Move {p.name} to IL", "reason": f"Tagged {p.status}: an IL slot is free, which opens a roster spot for a pickup."})
                 il_used += 1
         return {
             "date": d.isoformat(),

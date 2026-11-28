@@ -58,7 +58,7 @@ def build_summary(db: Session, league: League, team_id: int, lineup_today: dict 
         else:
             add("lineup", "Lineup today is set", "Your saved lineup is already the best one.", "lineup")
         for m in lineup_today.get("il_moves", []):
-            add("lineup", f"{'Move ' + m['name'] + ' to IL' if m['move'] == 'to IL' else 'Activate ' + m['name']}", m["reason"], "lineup", "warn")
+            add("lineup", m.get("title") or m["name"], m["reason"], "lineup", "warn")
 
     for a in alerts:
         if a["key"].startswith(("out:", "doubt:", "absent:", "il-healthy:")):

@@ -286,6 +286,51 @@ def suggest_moves(db: Session, league: League, team_id: int, key: str, now_utc: 
     roster_spots = ctx.capacity - len(ctx.active_ids) + len(result["il_moves"])
     used_adds: set[int] = set()
     used_drops: set[int] = set()
+
+    # Players in an IL slot who can play again: activating one needs a regular roster spot (a free one, a swap with an
+    # injured player who takes the IL slot, or a drop). It doesn't use an add. (Playoff horizon: everyone is assumed
+    # healthy by then, so there's nothing to decide today.)
+    result["activations"] = []
+    if key != "D":
+        queued_to_il = {m["player_id"] for m in result["il_moves"]}
+        for pid in [r.player_id for r in ctx.roster if r.slot in ("IL", "IL+") and r.player_id in ctx.proj]:
+            vals = lv.values(pid)
+            s = next((i for i, v in enumerate(vals) if v > 0), None)
+            if s is None:
+                continue
+            day = hz.days[s]
+            swaps = [x for x in timeline[s] if x not in queued_to_il and x not in used_drops
+                     and (status_now.get(x) in LONG_OUT or (ctx.proj[x].available_from() or day) > day)]
+            options: list[tuple[str, int | None]] = (
+                [("free", None)] if roster_spots > 0 else
+                [("swap", x) for x in swaps] + [("drop", d) for d in drop_pool if d not in used_drops and d in timeline[s]])
+            best = None
+            for how, other in options:
+                if (how == "drop" and key in ("A", "B")
+                        and ctx.proj[pid].fpts < ctx.proj[other].fpts - KEEP_TOLERANCE):
+                    continue
+                tl = [t if i < s else (t - {other}) | {pid} for i, t in enumerate(timeline)]
+                mean, var = lv.total_stats(tl)
+                gain = mean - current_mean
+                if best is None or gain > best[2]:
+                    best = (how, other, gain, tl, mean, var)
+            if best is None or best[2] < MIN_GAIN[key]:
+                continue
+            how, other, gain, tl, mean, var = best
+            p = ctx.proj[pid]
+            result["activations"].append({
+                "player_id": pid, "name": p.name, "status": p.status, "fpts": p.fpts,
+                "first_day": day.isoformat(), "games": len(_game_days(lv, pid, s)), "gain": round(gain, 1),
+                "how": how,  # free: an open roster spot; swap: the other player moves into the IL slot; drop
+                "other": other and {"id": other, "name": ctx.proj[other].name, "fpts": ctx.proj[other].fpts,
+                                    "status": ctx.proj[other].status, "games": len(_game_days(lv, other, s))},
+            })
+            if how == "free":
+                roster_spots -= 1
+            else:
+                used_drops.add(other)
+            timeline = tl
+            current_mean, current_var = mean, var
     moves: list[Move] = []
     for _ in range(budget):
         best = None
