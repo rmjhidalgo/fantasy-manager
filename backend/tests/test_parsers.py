@@ -133,6 +133,16 @@ def test_matchup_page_totals_tab():
     assert "Isaiah Joe" not in {e.player.name for e in m.left.roster}
 
 
+def test_matchup_row_with_one_player_goes_to_his_side():
+    """New week: my bench spot is empty next to the opponent's Ajay Mitchell. He must stay on the opponent's side."""
+    page, _ = load("Matchup new week.mhtml")
+    m = P.parse_matchup(page.html, 70793)
+    assert (m.week, m.left.team_id, m.right.team_id) == (7, 5, 2)
+    assert (len(m.left.roster), len(m.right.roster)) == (15, 15)
+    assert "Ajay Mitchell" in {e.player.name for e in m.right.roster}
+    assert "Ajay Mitchell" not in {e.player.name for e in m.left.roster}
+
+
 def test_transactions_page():
     page, kind = load("Transactions.mhtml")
     assert kind.page_type == "transactions"

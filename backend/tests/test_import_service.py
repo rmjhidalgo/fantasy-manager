@@ -28,12 +28,14 @@ def test_import_everything_and_overview(fresh_db):
     assert leagues == [{"id": 70793, "name": "Engineering Fantasy League", "my_team_id": 5, "my_team_name": "PokemonPinoys", "active": True}]
     assert ov["league"]["my_team_name"] == "PokemonPinoys"
     assert len(ov["standings"]) == 12 and ov["standings"][4]["is_me"]
-    assert len(ov["my_roster"]) == 15
-    assert ov["matchup"]["week"] == 6 and ov["matchup"]["opp_name"] == "ThorAlmighty"
-    # The newest saved page wins: the Matchup page on its Totals tab, saved last
-    assert ov["matchup"]["my_score"] == 806.0
+    assert len(ov["my_roster"]) == 15  # the opponent's Ajay Mitchell isn't counted as mine
+    assert "Ajay Mitchell" not in {p["name"] for p in ov["my_roster"]}
+    # The newest saved page wins: week 7's Matchup page (saved Nov 30, before any games)
+    assert ov["matchup"]["week"] == 7 and ov["matchup"]["opp_name"] == "Aa"
+    assert ov["matchup"]["my_score"] == 0.0
     assert ov["players"]["rostered_known"] >= 177
-    assert ov["players"]["free_agents_known"] + ov["players"]["waivers_known"] == 25
+    # 25 on the Available page, but one of them is on Aa's roster in the newer week-7 Matchup page
+    assert ov["players"]["free_agents_known"] + ov["players"]["waivers_known"] == 24
     assert ov["settings"]["max_adds_per_week"] == 3
     for key in ("settings", "standings", "my_roster", "matchup", "players", "stats"):
         assert ov["freshness"][key], key

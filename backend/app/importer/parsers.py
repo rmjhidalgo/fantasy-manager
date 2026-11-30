@@ -489,13 +489,15 @@ def parse_matchup(html: str, league_id: int) -> MatchupPage:
         tds = tr.find_all("td", recursive=False)
         slot_at = {i: _text(td) for i, td in enumerate(tds) if _text(td) in _SLOT_LABELS}
         players = [(i, p) for i, td in enumerate(tds) if (p := _matchup_player(td))]
-        for k, (i, p) in enumerate(players[:2]):
+        for i, p in players[:2]:
             before = [j for j in slot_at if j < i]
             after = [j for j in slot_at if j > i]
             slot = slot_at[max(before)] if before else (slot_at[min(after)] if after else None)
             if slot is None or slot == "--":  # "--": dropped earlier in the week, no longer on the roster
                 continue
-            (left_roster if k == 0 else right_roster).append(RosterEntry(slot, p))
+            # The row is mirrored: my side is the left half of its columns. (A row can hold one player only,
+            # e.g. an empty bench spot on my side next to the opponent's player.)
+            (left_roster if i < len(tds) / 2 else right_roster).append(RosterEntry(slot, p))
 
     def side(a: Tag, score: float | None, roster: list[RosterEntry]) -> MatchupSide:
         return MatchupSide(_team_id_from_href(a["href"], league_id), _text(a), score, roster)
