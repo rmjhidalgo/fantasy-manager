@@ -25,11 +25,14 @@ def test_injury_list_is_matched_to_nba_players(small_league, monkeypatch):
          "comment": "c", "reported": "2026-11-20"},
         {"name": "Somebody Else", "team": "GS", "status": "Day-To-Day", "return_date": None, "injury": None,
          "comment": None, "reported": None},
+        {"espn_id": 2, "name": "Big Fella", "team": "BBB", "status": "Out", "return_date": None, "injury": None,
+         "comment": None, "reported": None},  # same player id as the NBA data: linked even though the name differs
     ])
-    assert sync.refresh_injuries() == 2
+    assert sync.refresh_injuries() == 3
     with SessionLocal() as db:
         rows = {i.name: i for i in db.query(NbaInjury)}
     assert rows["Star"].nba_id == 1 and rows["Somebody Else"].nba_id is None and rows["Somebody Else"].team == "GSW"
+    assert rows["Big Fella"].nba_id == 2
 
 
 def test_out_until_expected_return_then_likely_to_play(small_league):

@@ -146,7 +146,7 @@ class NbaPlayer(Base):
     id: Mapped[int] = mapped_column(Integer, primary_key=True)  # NBA personId
     name: Mapped[str] = mapped_column(String)
     team: Mapped[str | None] = mapped_column(String)
-    position: Mapped[str | None] = mapped_column(String)  # NBA.com position: G, F, C, G-F, F-C, ...
+    position: Mapped[str | None] = mapped_column(String)  # NBA position (ESPN): G, F, C, ...
 
 
 class NbaInjury(Base):

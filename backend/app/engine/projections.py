@@ -15,7 +15,7 @@ Method (kept simple and explainable):
 - No NBA games yet (or no NBA match): Yahoo's own season average, if imported.
 
 Players who aren't on any saved Yahoo page (worked out as available from NBA data) are
-projected the same way. Their positions come from NBA.com and are only an estimate of
+projected the same way. Their positions come from ESPN (G, F or C) and are only an estimate of
 Yahoo's eligibility.
 """
 
@@ -53,8 +53,12 @@ PROB_AFTER_RETURN = 0.9  # first weeks back: some rest days and setbacks
 ABSENT_GAMES = 3  # missed this many team games in a row without a tag -> treat as doubtful
 ABSENT_PROBABILITY = 0.3
 
-# NBA.com position -> likely Yahoo eligibility
+# NBA position (ESPN: G, F, C; also PG, SG, SF, PF; older data: G-F, F-C...) -> likely Yahoo eligibility
 NBA_POSITIONS = {
+    "PG": ["PG", "SG"],
+    "SG": ["PG", "SG"],
+    "SF": ["SF", "PF"],
+    "PF": ["SF", "PF"],
     "G": ["PG", "SG"],
     "F": ["SF", "PF"],
     "C": ["C"],

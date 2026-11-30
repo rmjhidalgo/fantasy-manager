@@ -180,61 +180,114 @@ def test_today_et_uses_us_eastern_dates():
 
 # ---------------------------------------------------------------- NBA sync (downloads faked)
 
+def _fake_espn(monkeypatch, games, boxes, rosters=None, injuries=None):
+    """ESPN downloads replaced by made-up data: one team 'AAA' (ESPN id 1); counts box score downloads."""
+    calls = []
+
+    def box(gid):
+        calls.append(gid)
+        return boxes.get(gid, [])
+
+    monkeypatch.setattr(client, "fetch_teams", lambda: [{"id": "1", "abbr": "AAA"}])
+    monkeypatch.setattr(client, "fetch_team_schedule", lambda tid, season: games)
+    monkeypatch.setattr(client, "fetch_roster", lambda tid: rosters if rosters is not None else [])
+    monkeypatch.setattr(client, "fetch_box_score", box)
+    monkeypatch.setattr(client, "fetch_injuries", injuries or (lambda: []))
+    return calls
+
+
+def _game(gid, when, status, home="AAA", away="GS"):
+    return {"id": gid, "date": when, "time_valid": True, "home": home, "away": away, "status": status, "season_type": 2}
+
+
+LUKA = {"player_id": 1, "name": "Luka Dončić", "team": "AAA", "position": "G", "min": 30, "pts": 10, "reb": 5, "ast": 2,
+        "stl": 1, "blk": 0, "tov": 1, "fg3m": 1, "fgm": 4, "fga": 9, "ftm": 1, "fta": 2, "oreb": 1, "dreb": 4, "pf": 2}
+
+
 def test_sync_keeps_finished_games_only_and_matches_players(fresh_db, monkeypatch):
-    sched = {
-        "seasonYear": "2026-27",
-        "gameDates": [
-            {"games": [
-                {"gameId": "0022600001", "gameDateEst": "2026-11-24T00:00:00Z", "gameDateTimeUTC": "2026-11-25T00:00:00Z",
-                 "gameStatus": 2, "homeTeam": {"teamTricode": "AAA"}, "awayTeam": {"teamTricode": "BBB"}},
-                {"gameId": "0022600002", "gameDateEst": "2026-11-25T00:00:00Z", "gameDateTimeUTC": "2026-11-26T00:00:00Z",
-                 "gameStatus": 2, "homeTeam": {"teamTricode": "AAA"}, "awayTeam": {"teamTricode": "BBB"}},
-                {"gameId": "0062600001", "gameDateEst": "2026-12-16T00:00:00Z", "gameDateTimeUTC": None,
-                 "gameStatus": 1, "homeTeam": {"teamTricode": None}, "awayTeam": {"teamTricode": None}},
-            ]}
-        ],
-    }
-    base = {"TEAM_ABBREVIATION": "AAA", "MIN": 30, "PTS": 10, "REB": 5, "AST": 2, "STL": 1, "BLK": 0, "TOV": 1,
-            "FG3M": 1, "FGM": 4, "FGA": 9, "FTM": 1, "FTA": 2, "OREB": 1, "DREB": 4, "PF": 2}
-    logs = [
-        {**base, "PLAYER_ID": 1, "PLAYER_NAME": "Luka Dončić", "GAME_ID": "0022600001", "GAME_DATE": "2026-11-24", "WL": "W"},
-        {**base, "PLAYER_ID": 1, "PLAYER_NAME": "Luka Dončić", "GAME_ID": "0022600002", "GAME_DATE": "2026-11-25", "WL": None},
-    ]
-    players = [{"PERSON_ID": 1, "DISPLAY_FIRST_LAST": "Luka Dončić", "TEAM_ABBREVIATION": "AAA"}]
-    monkeypatch.setattr(client, "fetch_schedule", lambda: sched)
-    monkeypatch.setattr(client, "fetch_game_logs", lambda season: logs)
-    monkeypatch.setattr(client, "fetch_players", lambda season: players)
-    monkeypatch.setattr(client, "fetch_player_index", lambda season: [{"PERSON_ID": 1, "POSITION": "G-F"}])
-    monkeypatch.setattr(client, "fetch_injuries", lambda: [])
+    games = [_game("401", "2026-11-25T00:30Z", 3), _game("402", "2026-11-26T00:30Z", 2),
+             {**_game("403", "2026-12-17T01:00Z", 1), "away": None}]  # knockout game, opponent not decided
+    calls = _fake_espn(monkeypatch, games, {"401": [LUKA], "402": [LUKA]},
+                       rosters=[{"id": 1, "name": "Luka Dončić", "position": "G"}])
     with SessionLocal() as db:
         db.add(Player(id=6014, name="Luka Doncic", nba_team="AAA", positions="PG,SG"))
         db.commit()
 
     result = sync.refresh()
-    assert result["unmatched"] == 0
+    assert result["unmatched"] == 0 and result["season"] == "2026-27"
+    assert calls == ["401"]  # only the finished game's box score
     with SessionLocal() as db:
-        assert db.get(NbaGame, "0022600001").status == 3  # box score has a result -> finished
-        assert db.get(NbaGame, "0022600002").status == 2  # still live
-        assert db.get(NbaGame, "0062600001") is None  # teams not decided yet
-        assert db.query(GameLog).count() == 1  # live game's partial line skipped
+        g = db.get(NbaGame, "401")
+        assert (g.status, g.date_et, g.away) == (3, "2026-11-24", "GSW")  # US Eastern date; team code as NBA writes it
+        assert db.get(NbaGame, "402").status == 2  # still live
+        assert db.get(NbaGame, "403") is None
+        assert db.query(GameLog).count() == 1
         assert db.get(PlayerMap, 6014).nba_id == 1
-        assert db.get(NbaPlayer, 1).name == "Luka Dončić"
-        assert db.get(NbaPlayer, 1).position == "G-F"
+        assert db.get(NbaPlayer, 1).name == "Luka Dončić" and db.get(NbaPlayer, 1).position == "G"
+
+    # Next refresh: the stored box score isn't downloaded again; the newly finished one is
+    games[1]["status"] = 3
+    calls.clear()
+    sync.refresh()
+    assert calls == ["402"]
+    with SessionLocal() as db:
+        assert db.query(GameLog).count() == 2
 
 
-def test_sync_works_without_positions(fresh_db, monkeypatch):
-    def fail(season):
+def test_switching_to_espn_replaces_old_nba_data(fresh_db, monkeypatch):
+    """Data from the old source (NBA.com ids) is replaced, and Yahoo players are matched again."""
+    with SessionLocal() as db:
+        db.add(NbaPlayer(id=1629029, name="Luka Dončić", team="AAA"))
+        db.add(GameLog(player_id=1629029, game_id="0022600001", date_et="2026-11-01", team="AAA", min=30, pts=40))
+        db.add(Player(id=6014, name="Luka Doncic", nba_team="AAA", positions="PG,SG"))
+        db.add(Player(id=7000, name="Nobody", nba_team="AAA", positions="C"))
+        db.add(PlayerMap(yahoo_id=6014, nba_id=1629029, method="manual"))
+        db.add(PlayerMap(yahoo_id=7000, nba_id=None, method="none"))  # "no NBA match" stays
+        db.commit()
+    _fake_espn(monkeypatch, [_game("401", "2026-11-25T00:30Z", 3)], {"401": [LUKA]})
+    sync.refresh()
+    with SessionLocal() as db:
+        assert db.get(NbaPlayer, 1629029) is None and db.query(GameLog).count() == 1
+        assert (db.get(PlayerMap, 6014).nba_id, db.get(PlayerMap, 6014).method) == (1, "auto")
+        assert db.get(PlayerMap, 7000).method == "none"
+        assert db.get(AppSetting, "nba_source").value == "espn"
+
+
+def test_sync_works_without_injuries(fresh_db, monkeypatch):
+    def fail():
         raise client.NbaDataError("down")
 
-    sched = {"seasonYear": "2026-27", "gameDates": []}
-    monkeypatch.setattr(client, "fetch_schedule", lambda: sched)
-    monkeypatch.setattr(client, "fetch_game_logs", lambda season: [])
-    monkeypatch.setattr(client, "fetch_players", lambda season: [{"PERSON_ID": 1, "DISPLAY_FIRST_LAST": "A B", "TEAM_ABBREVIATION": "AAA"}])
-    monkeypatch.setattr(client, "fetch_player_index", fail)
-    monkeypatch.setattr(client, "fetch_injuries", fail)
+    _fake_espn(monkeypatch, [], {}, rosters=[{"id": 1, "name": "A B", "position": None}], injuries=fail)
     sync.refresh()
     with SessionLocal() as db:
         assert db.get(NbaPlayer, 1).position is None
+
+
+def test_espn_box_score_and_schedule_parsing():
+    box = {"boxscore": {"players": [{"team": {"abbreviation": "BOS"}, "statistics": [{
+        "keys": ["minutes", "points", "fieldGoalsMade-fieldGoalsAttempted", "threePointFieldGoalsMade-threePointFieldGoalsAttempted",
+                 "freeThrowsMade-freeThrowsAttempted", "rebounds", "assists", "turnovers", "steals", "blocks",
+                 "offensiveRebounds", "defensiveRebounds", "fouls", "plusMinus"],
+        "athletes": [
+            {"athlete": {"id": "4065648", "displayName": "Jayson Tatum", "position": {"abbreviation": "F"}},
+             "stats": ["38", "13", "6-23", "0-7", "1-1", "4", "11", "2", "0", "0", "1", "3", "3", "-5"]},
+            {"athlete": {"id": "5142621", "displayName": "Bench Guy"}, "didNotPlay": True, "stats": []},
+        ]}]}]}}
+    rows = client.parse_box_score(box)
+    assert len(rows) == 1
+    t = rows[0]
+    assert (t["player_id"], t["team"], t["min"], t["pts"], t["fgm"], t["fga"], t["fg3m"], t["ast"], t["tov"]) == (
+        4065648, "BOS", 38, 13, 6, 23, 0, 11, 2)
+    sched = {"events": [
+        {"id": "1", "date": "2026-10-20T23:00Z", "seasonType": {"type": 2}, "competitions": [{
+            "timeValid": True, "status": {"type": {"name": "STATUS_FINAL", "state": "post"}},
+            "competitors": [{"homeAway": "home", "team": {"abbreviation": "DET"}},
+                            {"homeAway": "away", "team": {"abbreviation": "BOS"}}]}]},
+        {"id": "2", "date": "2026-10-22T23:00Z", "seasonType": {"type": 2}, "competitions": [{
+            "status": {"type": {"name": "STATUS_POSTPONED", "state": "post"}}, "competitors": []}]},
+    ]}
+    assert client.parse_schedule(sched) == [{"id": "1", "date": "2026-10-20T23:00Z", "time_valid": True, "home": "DET",
+                                             "away": "BOS", "status": 3, "season_type": 2}]
 
 
 def test_manual_match_is_kept(fresh_db):

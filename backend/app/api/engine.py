@@ -99,6 +99,7 @@ def nba_status() -> dict:
         "games": games,
         "game_logs": logs,
         "last_error": sync.last_error,
+        "progress": sync.progress,
         "unmatched": unmatched,
     }
 

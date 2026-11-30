@@ -24,7 +24,7 @@ Nothing else to install: the zip includes everything it needs. Windows 10/11 (64
 - **Runs on your computer:** each user runs their own copy at `http://localhost:8000`.
 - **You bring your own pages:** you save your own Yahoo Fantasy pages in your browser (Ctrl+S) — your team, matchup, standings, player lists, schedule — and the app reads those saved files. It never logs in to Yahoo and never accesses Yahoo by itself.
 - **Read-only:** the app never changes your Yahoo team. You make every move yourself on Yahoo.
-- **Your data stays local:** all data is stored only on your own computer (with a daily backup). There is no central server, no accounts, no tracking, no ads and no payments. The only things it downloads are public NBA schedules/box scores from NBA.com and, to tell you about updates, the `VERSION` file of this repository.
+- **Your data stays local:** all data is stored only on your own computer (with a daily backup). There is no central server, no accounts, no tracking, no ads and no payments. The only things it downloads are public NBA schedules, box scores and injury news from ESPN and, to tell you about updates, the `VERSION` file of this repository.
 
 ## Data used
 - From Yahoo pages you save yourself:

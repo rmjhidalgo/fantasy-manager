@@ -1,13 +1,13 @@
-"""Refresh NBA data into the database: schedule, players, and finished-game box scores."""
+"""Refresh NBA data into the database (from ESPN): schedule, players, and finished-game box scores."""
 
 import logging
 import threading
 from datetime import UTC, datetime
 
-from sqlalchemy import delete
+from sqlalchemy import delete, update
 
 from app.db import SessionLocal
-from app.db.models import AppSetting, GameLog, NbaGame, NbaInjury, NbaPlayer
+from app.db.models import AppSetting, GameLog, MoveLog, NbaGame, NbaInjury, NbaPlayer, PlayerMap
 from app.nba import client
 
 log = logging.getLogger(__name__)
@@ -42,108 +42,118 @@ def _set(db, key: str, value: str) -> None:
         row.value = value
 
 
+SOURCE = "espn"  # where NBA data comes from; a change of source replaces the stored NBA data and player links
+progress: str | None = None  # what a running download is doing, for the status display
+
+
+def _et_date(start: datetime | None, iso: str | None) -> str:
+    from app.engine.schedule import ET
+
+    if start is None:
+        return (iso or "")[:10]
+    return start.replace(tzinfo=UTC).astimezone(ET).date().isoformat()
+
+
 def refresh() -> dict:
-    """Download and store fresh NBA data. Returns counts for display."""
+    """Download and store fresh NBA data. Returns counts for display.
+
+    The schedule and rosters are downloaded again every time; box scores only for finished games that
+    aren't stored yet (the first time: every game of the season so far, a few minutes)."""
+    global progress
     with _lock:
-        sched = client.fetch_schedule()
-        season = sched["seasonYear"]
-        games = []
-        for day in sched["gameDates"]:
-            for g in day["games"]:
-                home, away = g["homeTeam"].get("teamTricode"), g["awayTeam"].get("teamTricode")
-                if not home or not away:  # knockout games whose teams aren't decided yet
-                    continue
-                gid = str(g["gameId"])
-                games.append(
-                    NbaGame(
-                        id=gid,
-                        date_et=g["gameDateEst"][:10],
-                        start_utc=_parse_utc(g.get("gameDateTimeUTC")),
-                        home=home,
-                        away=away,
-                        status=int(g.get("gameStatus") or 1),
-                        # Regular season games (incl. NBA Cup group/knockout games) start with 002.
-                        # Preseason (001) and the Cup final (006) don't count for fantasy.
-                        regular_season=1 if gid.startswith("002") else 0,
-                    )
-                )
+        try:
+            return _refresh()
+        finally:
+            progress = None
 
-        logs = client.fetch_game_logs(season)
-        players = client.fetch_players(season)
-        try:  # positions are a nice-to-have: don't fail the refresh without them
-            positions = {int(r["PERSON_ID"]): r.get("POSITION") or None for r in client.fetch_player_index(season)}
-        except Exception as e:
-            log.warning("NBA positions unavailable: %s", e)
-            positions = {}
-        # The schedule file updates game status slowly; a result (W/L) in the box scores means it's over.
-        finished = {g.id for g in games if g.status == 3} | {str(r["GAME_ID"]) for r in logs if r.get("WL")}
-        for g in games:
-            if g.id in finished:
-                g.status = 3
 
-        with SessionLocal() as db:
-            db.execute(delete(NbaGame))
-            db.add_all(games)
+def _refresh() -> dict:
+    global progress
+    now = datetime.now(UTC).replace(tzinfo=None)
+    year = client.season_year(now)
+    season = client.season_label(year)
+    progress = "Downloading the schedule and rosters"
+    teams = client.fetch_teams()
+    games: dict[str, NbaGame] = {}
+    players: dict[int, NbaPlayer] = {}
+    for t in teams:
+        for g in client.fetch_team_schedule(t["id"], year):
+            if g["id"] in games or not g["home"] or not g["away"]:  # knockout games whose teams aren't decided yet
+                continue
+            start = _parse_utc(g["date"])
+            games[g["id"]] = NbaGame(
+                id=g["id"], date_et=_et_date(start, g["date"]), start_utc=start if g["time_valid"] else None,
+                home=norm_team(g["home"]), away=norm_team(g["away"]), status=g["status"],
+                regular_season=1 if g["season_type"] in (2, None) else 0,
+            )
+        team = norm_team(t["abbr"])
+        for p in client.fetch_roster(t["id"]):
+            players[p["id"]] = NbaPlayer(id=p["id"], name=p["name"], team=team, position=p["position"])
 
-            db.execute(delete(NbaPlayer))
-            seen: set[int] = set()
-            for p in players:
-                pid = int(p["PERSON_ID"])
-                seen.add(pid)
-                db.add(NbaPlayer(id=pid, name=p["DISPLAY_FIRST_LAST"], team=p.get("TEAM_ABBREVIATION") or None, position=positions.get(pid)))
+    with SessionLocal() as db:
+        row = db.get(AppSetting, "nba_source")
+        switching = (row.value if row else None) != SOURCE
+        have = set() if switching else {gid for (gid,) in db.query(GameLog.game_id).distinct()}
+    todo = sorted((g for g in games.values() if g.status == 3 and g.regular_season and g.id not in have),
+                  key=lambda g: g.date_et)
+    logs: list[GameLog] = []
+    failed = 0
+    for n, g in enumerate(todo, 1):
+        progress = f"Downloading box scores: game {n} of {len(todo)}"
+        try:
+            rows = client.fetch_box_score(g.id)
+        except client.NbaDataError as e:  # try this game again next time
+            log.warning("Box score %s unavailable: %s", g.id, e)
+            failed += 1
+            continue
+        for r in rows:
+            if r["player_id"] not in players:  # played this season but not on a roster now (waived etc.)
+                players[r["player_id"]] = NbaPlayer(id=r["player_id"], name=r["name"], team=norm_team(r["team"]),
+                                                    position=r["position"])
+            logs.append(GameLog(
+                player_id=r["player_id"], game_id=g.id, date_et=g.date_et, team=norm_team(r["team"]),
+                min=r.get("min", 0), pts=r.get("pts", 0), reb=r.get("reb", 0), ast=r.get("ast", 0), stl=r.get("stl", 0),
+                blk=r.get("blk", 0), tov=r.get("tov", 0), fg3m=r.get("fg3m", 0), fgm=r.get("fgm", 0), fga=r.get("fga", 0),
+                ftm=r.get("ftm", 0), fta=r.get("fta", 0), oreb=r.get("oreb", 0), dreb=r.get("dreb", 0), pf=r.get("pf", 0),
+            ))
 
+    progress = "Saving"
+    with SessionLocal() as db:
+        if switching:
+            # New source, new player ids: start over, and match Yahoo players again (keeping "no NBA match" choices)
             db.execute(delete(GameLog))
-            kept = 0
-            for r in logs:
-                gid = str(r["GAME_ID"])
-                # Only finished games: lines for games in progress are incomplete.
-                if gid not in finished and r.get("WL") is None:
-                    continue
-                pid = int(r["PLAYER_ID"])
-                if pid not in seen:  # played this season but no longer listed (waived etc.)
-                    seen.add(pid)
-                    db.add(NbaPlayer(id=pid, name=r["PLAYER_NAME"], team=r.get("TEAM_ABBREVIATION"), position=positions.get(pid)))
-                db.add(
-                    GameLog(
-                        player_id=pid,
-                        game_id=gid,
-                        date_et=str(r["GAME_DATE"])[:10],
-                        team=r.get("TEAM_ABBREVIATION"),
-                        min=float(r["MIN"] or 0),
-                        pts=r["PTS"] or 0,
-                        reb=r["REB"] or 0,
-                        ast=r["AST"] or 0,
-                        stl=r["STL"] or 0,
-                        blk=r["BLK"] or 0,
-                        tov=r["TOV"] or 0,
-                        fg3m=r["FG3M"] or 0,
-                        fgm=r["FGM"] or 0,
-                        fga=r["FGA"] or 0,
-                        ftm=r["FTM"] or 0,
-                        fta=r["FTA"] or 0,
-                        oreb=r["OREB"] or 0,
-                        dreb=r["DREB"] or 0,
-                        pf=r["PF"] or 0,
-                    )
-                )
-                kept += 1
-            now = datetime.now(UTC).replace(tzinfo=None)
-            _set(db, "nba_refreshed_at", now.isoformat())
-            _set(db, "nba_season", season)
-            db.commit()
+            db.execute(delete(NbaInjury))
+            db.execute(delete(PlayerMap).where(PlayerMap.method != "none"))
+            db.execute(update(MoveLog).values(add_nba_id=None))  # old ids: move results use the Yahoo player instead
+        else:  # players seen only in box scores stored earlier (e.g. waived since) stay known
+            for p in db.query(NbaPlayer).all():
+                if p.id not in players:
+                    players[p.id] = NbaPlayer(id=p.id, name=p.name, team=p.team, position=p.position)
+        db.execute(delete(NbaGame))
+        db.add_all(games.values())
+        db.execute(delete(NbaPlayer))
+        db.add_all(players.values())
+        db.add_all(logs)
+        _set(db, "nba_refreshed_at", now.isoformat())
+        _set(db, "nba_season", season)
+        _set(db, "nba_source", SOURCE)
+        db.commit()
+        kept = db.query(GameLog).count()
 
-        from app.nba.matching import match_all
+    from app.nba.matching import match_all
 
-        unmatched = match_all()
-        try:  # injuries are a nice-to-have: without them, the Yahoo tags are used
-            injuries = refresh_injuries()
-        except Exception as e:
-            log.warning("Injury list unavailable: %s", e)
-            injuries = None
-        result = {"season": season, "games": len(games), "game_logs": kept, "players": len(seen), "unmatched": unmatched,
-                  "injuries": injuries}
-        log.info("NBA data refreshed: %s", result)
-        return result
+    unmatched = match_all()
+    try:  # injuries are a nice-to-have: without them, the Yahoo tags are used
+        injuries = refresh_injuries()
+    except Exception as e:
+        log.warning("Injury list unavailable: %s", e)
+        injuries = None
+    result = {"season": season, "games": len(games), "game_logs": kept, "new_box_scores": len(todo) - failed,
+              "players": len(players), "unmatched": unmatched, "injuries": injuries}
+    if failed:
+        result["box_scores_failed"] = failed
+    log.info("NBA data refreshed: %s", result)
+    return result
 
 
 def refresh_injuries() -> int:
@@ -156,8 +166,12 @@ def refresh_injuries() -> int:
         for p in db.query(NbaPlayer).all():
             by_name.setdefault(norm_name(p.name), []).append(p)
         db.execute(delete(NbaInjury))
+        ids = {p.id for p in db.query(NbaPlayer.id)}
         for r in rows:
-            cands = by_name.get(norm_name(r["name"]), [])
+            if r.get("espn_id") in ids:  # same source as the players: link by id
+                cands = [db.get(NbaPlayer, r["espn_id"])]
+            else:
+                cands = by_name.get(norm_name(r["name"]), [])
             if len(cands) > 1:
                 cands = [c for c in cands if c.team == norm_team(r["team"])] or cands
             db.add(NbaInjury(nba_id=cands[0].id if len(cands) == 1 else None, name=r["name"], team=norm_team(r["team"]),

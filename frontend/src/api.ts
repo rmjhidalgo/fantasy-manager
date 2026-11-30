@@ -557,6 +557,7 @@ export type NbaStatus = {
   games: number;
   game_logs: number;
   last_error: string | null;
+  progress?: string | null; // a download in progress
   unmatched: {
     yahoo_id: number;
     name: string;

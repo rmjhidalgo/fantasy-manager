@@ -5,7 +5,7 @@ Two sources, combined:
 2. "nba": every NBA player who has played this season and isn't on any saved roster or
    player list. If all rostered players have been imported (the "Taken" pages), everyone
    else must be available. These have no Yahoo details: their positions are estimated
-   from NBA.com, and they might be on waivers.
+   from the NBA data (ESPN), and they might be on waivers.
 
 Transactions on the saved League page that happened after a player's ownership was saved
 are applied on top: a player added since is taken; a player dropped since is on waivers.

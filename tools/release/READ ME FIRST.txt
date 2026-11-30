@@ -36,7 +36,7 @@ HOW IT WORKS
 - You save pages from the Yahoo Fantasy website with Ctrl+S. The app reads
   those files. It never logs in to Yahoo and never changes your team: you make
   every move on Yahoo yourself.
-- NBA schedules and box scores are downloaded from NBA.com automatically.
+- NBA schedules, box scores and injury news are downloaded from ESPN automatically.
 - Your league data stays on this PC (in %LOCALAPPDATA%\Fantasy Manager),
   with a backup copy every day. Nobody else can see it.
 

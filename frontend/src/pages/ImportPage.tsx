@@ -295,6 +295,12 @@ function NbaDataCard({ onChanged }: { onChanged: () => void }) {
     api.nbaStatus().then(setSt).catch(() => {});
   }, []);
   useEffect(load, [load]);
+  // While a download runs (the first one takes a few minutes), show its progress
+  useEffect(() => {
+    if (!st?.progress && !busy) return;
+    const t = setInterval(load, 3000);
+    return () => clearInterval(t);
+  }, [st?.progress, busy, load]);
 
   const refresh = async () => {
     setBusy(true);
@@ -330,8 +336,13 @@ function NbaDataCard({ onChanged }: { onChanged: () => void }) {
         </button>
       </div>
       <p className="mb-2 text-sm text-slate-500">
-        Schedule and box scores (NBA.com) and the injury list with expected return dates (ESPN) download automatically every 3 hours while the app runs.
+        Schedule, box scores and the injury list with expected return dates (all from ESPN) download automatically every 3 hours while the app runs.
       </p>
+      {st?.progress && (
+        <p className="mb-1 text-sm text-blue-700 dark:text-blue-400">
+          ⏳ {st.progress}… (the first download after an update takes a few minutes)
+        </p>
+      )}
       {st && (
         <p className="text-sm">
           {st.refreshed_at ? (
