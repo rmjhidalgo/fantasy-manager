@@ -286,8 +286,18 @@ def test_espn_box_score_and_schedule_parsing():
         {"id": "2", "date": "2026-10-22T23:00Z", "seasonType": {"type": 2}, "competitions": [{
             "status": {"type": {"name": "STATUS_POSTPONED", "state": "post"}}, "competitors": []}]},
     ]}
-    assert client.parse_schedule(sched) == [{"id": "1", "date": "2026-10-20T23:00Z", "time_valid": True, "home": "DET",
-                                             "away": "BOS", "status": 3, "season_type": 2}]
+    sched["events"].append({"id": "3", "date": "2026-12-17T01:30Z", "seasonType": {"type": 2}, "competitions": [{
+        "type": {"abbreviation": "CC"}, "notes": [{"headline": "NBA Cup Championship"}],
+        "status": {"type": {"name": "STATUS_SCHEDULED", "state": "pre"}},
+        "competitors": [{"homeAway": "home", "team": {"abbreviation": "SA"}}, {"homeAway": "away", "team": {"abbreviation": "NY"}}]}]})
+    sched["events"].append({"id": "4", "date": "2026-12-14T00:30Z", "seasonType": {"type": 2}, "competitions": [{
+        "type": {"abbreviation": "STD"}, "notes": [{"headline": "NBA Cup - Semifinals"}],
+        "status": {"type": {"name": "STATUS_SCHEDULED", "state": "pre"}},
+        "competitors": [{"homeAway": "home", "team": {"abbreviation": "NY"}}, {"homeAway": "away", "team": {"abbreviation": "ORL"}}]}]})
+    games = client.parse_schedule(sched)
+    assert games[0] == {"id": "1", "date": "2026-10-20T23:00Z", "time_valid": True, "home": "DET", "away": "BOS", "status": 3,
+                        "season_type": 2, "counts": True}
+    assert [(g["id"], g["counts"]) for g in games] == [("1", True), ("3", False), ("4", True)]  # Cup final doesn't count
 
 
 def test_manual_match_is_kept(fresh_db):
@@ -318,3 +328,18 @@ def test_players_from_a_new_page_are_matched_at_once(fresh_db):
     with SessionLocal() as db:
         maps = {m.nba_id: m.method for m in db.scalars(select(PlayerMap))}
     assert maps == {1630000: "auto", 1630001: "auto"}
+
+
+def test_nba_cup_final_doesnt_count(fresh_db, monkeypatch):
+    """Yahoo counts NBA Cup group and knockout games, but not the final: no box score, not a game on the schedule."""
+    from app.engine.schedule import Schedule
+
+    games = [{**_game("501", "2026-12-14T00:30Z", 3), "counts": True},   # semifinal: counts
+             {**_game("502", "2026-12-17T01:30Z", 3), "counts": False}]  # final: doesn't
+    calls = _fake_espn(monkeypatch, games, {"501": [LUKA], "502": [LUKA]})
+    sync.refresh()
+    assert calls == ["501"]
+    with SessionLocal() as db:
+        assert (db.get(NbaGame, "501").regular_season, db.get(NbaGame, "502").regular_season) == (1, 0)
+        sched = Schedule(db, date(2026, 12, 13), date(2026, 12, 16))
+        assert sched.game("AAA", date(2026, 12, 13)) is not None and sched.game("AAA", date(2026, 12, 16)) is None

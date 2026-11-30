@@ -74,6 +74,10 @@ def parse_schedule(data: dict) -> list[dict]:
         if stype.get("name") in ("STATUS_POSTPONED", "STATUS_CANCELED", "STATUS_SUSPENDED"):
             continue  # not played on this date (a rescheduled game shows up with its new date)
         state = stype.get("state", "pre")
+        notes = " ".join(n.get("headline") or "" for n in c.get("notes") or [])
+        # The NBA Cup final is listed as a regular-season game, but it doesn't count (NBA or Yahoo fantasy).
+        # Group and knockout games (quarterfinals, semifinals) do count.
+        cup_final = (c.get("type") or {}).get("abbreviation") == "CC" or "Cup Championship" in notes
         out.append({
             "id": str(e["id"]),
             "date": e.get("date") or c.get("date"),
@@ -82,12 +86,14 @@ def parse_schedule(data: dict) -> list[dict]:
             "away": teams.get("away"),
             "status": _STATES.get(state, 1),
             "season_type": (e.get("seasonType") or {}).get("type"),
+            "counts": not cup_final,
         })
     return out
 
 
 def fetch_team_schedule(team_id: str, season: int) -> list[dict]:
-    """The team's regular-season games: [{id, date (UTC ISO), time_valid, home, away, status 1/2/3, season_type}]."""
+    """The team's regular-season games: [{id, date (UTC ISO), time_valid, home, away, status 1/2/3, season_type,
+    counts (False for the NBA Cup final)}]."""
     return parse_schedule(_get(f"{BASE}/teams/{team_id}/schedule", {"season": season, "seasontype": 2}))
 
 

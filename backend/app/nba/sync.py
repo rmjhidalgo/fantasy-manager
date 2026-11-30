@@ -84,7 +84,8 @@ def _refresh() -> dict:
             games[g["id"]] = NbaGame(
                 id=g["id"], date_et=_et_date(start, g["date"]), start_utc=start if g["time_valid"] else None,
                 home=norm_team(g["home"]), away=norm_team(g["away"]), status=g["status"],
-                regular_season=1 if g["season_type"] in (2, None) else 0,
+                # Counts for fantasy: regular season, except the NBA Cup final
+                regular_season=1 if g["season_type"] in (2, None) and g.get("counts", True) else 0,
             )
         team = norm_team(t["abbr"])
         for p in client.fetch_roster(t["id"]):
