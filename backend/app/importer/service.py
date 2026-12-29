@@ -7,12 +7,14 @@ importing an old file never replaces newer information.
 """
 
 import hashlib
-import logging
 import json
+import logging
+import re
 import threading
 from dataclasses import asdict, dataclass, field
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
+from urllib.parse import parse_qs, urlparse
 
 from sqlalchemy import delete, select
 from sqlalchemy.orm import Session
@@ -120,7 +122,51 @@ def import_bytes(
         _ensure_active_league(db, kind.league_id)
         db.commit()
         _match_new_players()
-        return _record(db, sha, filename, source, page, kind, result, stored)
+        recorded = _record(db, sha, filename, source, page, kind, result, stored)
+        if kind.page_type == "players" and kind.params.get("status", "").upper() == "T":
+            cleared = prune_stale_taken(db, kind.league_id)
+            if cleared:
+                recorded.summary = f"{recorded.summary} Cleared {cleared} players who are no longer on any roster."
+        return recorded
+
+
+TAKEN_SESSION = timedelta(hours=6)  # Taken pages saved this close together count as one scan of the list
+
+
+def prune_stale_taken(db: Session, league_id: int) -> int:
+    """After a COMPLETE scan of the Taken list (pages 1..N saved within a few hours, every page but the last full
+    and the last one short), players still marked as on a roster from an older save aren't on any roster any more
+    (dropped since). Clear them, so the list's save time isn't held back by their old date. Returns how many."""
+    recs = db.scalars(select(ImportRecord).where(
+        ImportRecord.league_id == league_id, ImportRecord.page_type == "players",
+        ImportRecord.status.in_(("imported", "partial")), ImportRecord.saved_at.is_not(None))).all()
+    taken = []
+    for r in recs:
+        q = parse_qs(urlparse(r.url or "").query)
+        if q.get("status", [""])[0].upper() != "T":
+            continue
+        n = re.match(r"\s*(\d+) players", r.message or "")
+        taken.append((int(q.get("count", ["0"])[0] or 0), r.saved_at, int(n.group(1)) if n else -1))
+    if not taken:
+        return 0
+    newest = max(t[1] for t in taken)
+    scan = [t for t in taken if newest - t[1] <= TAKEN_SESSION]
+    pages: dict[int, tuple[datetime, int]] = {}
+    for count, at, n in sorted(scan, key=lambda t: t[1]):  # the latest save of each page wins
+        pages[count] = (at, n)
+    starts = sorted(pages)
+    if starts != [25 * i for i in range(len(starts))]:
+        return 0  # a page is missing
+    sizes = [pages[c][1] for c in starts]
+    if any(n != 25 for n in sizes[:-1]) or not 0 < sizes[-1] < 25:
+        return 0  # the first pages aren't full, or the last page isn't the end of the list
+    scan_start = min(at for at, _ in pages.values())
+    stale = db.scalars(select(Ownership).where(Ownership.league_id == league_id, Ownership.kind == "team",
+                                               Ownership.as_of < scan_start)).all()
+    for o in stale:
+        db.delete(o)
+    db.commit()
+    return len(stale)
 
 
 def _match_new_players() -> None:
@@ -433,6 +479,8 @@ def reprocess_all() -> dict:
                 db.rollback()
                 errors += 1
         _match_new_players()
+        for lid in {r.league_id for r in records if r.league_id}:
+            prune_stale_taken(db, lid)
         return {"pages": done, "errors": errors}
 
 

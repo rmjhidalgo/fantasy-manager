@@ -121,3 +121,43 @@ def test_upload_endpoint(fresh_db):
         assert res["status"] == "imported" and res["page_label"] == "Team roster"
         hist = client.get("/api/imports").json()["imports"]
         assert hist[0]["status"] == "imported"
+
+
+def _stale_taken_player(db, when=datetime(2026, 11, 1, 12, 0)):
+    """A player the league's pages list as on team 3 only from an old save (dropped since)."""
+    from app.db.models import Ownership, Player
+
+    db.add(Player(id=999001, name="Dropped Since", nba_team="AAA", positions="PG", as_of=when))
+    db.add(Ownership(league_id=70793, player_id=999001, kind="team", team_id=3, as_of=when))
+    db.commit()
+
+
+def test_full_taken_scan_clears_players_no_longer_on_a_roster(fresh_db):
+    """Every Taken page saved: whoever is still marked taken from an older save has been dropped."""
+    from conftest import taken_pages
+
+    pages = taken_pages()
+    import_path(pages[0])  # makes the league known
+    with SessionLocal() as db:
+        _stale_taken_player(db)
+    results = [import_path(p) for p in pages[1:]] + [import_path(pages[0])]
+    assert all(r.status in ("imported", "duplicate") for r in results)
+    with SessionLocal() as db:
+        assert db.get(Ownership, (70793, 999001)) is None
+        from app.api.imports import import_checklist
+
+        taken = next(i for i in import_checklist()["regular"] if i["key"] == "taken")
+        assert taken["saved_at"] > "2026-11-02"  # the list's date is no longer held back by the dropped player
+
+
+def test_partial_taken_scan_clears_nobody(fresh_db):
+    from conftest import taken_pages
+
+    pages = taken_pages()
+    import_path(pages[0])
+    with SessionLocal() as db:
+        _stale_taken_player(db)
+    for p in pages[1:4]:  # only the first pages of the list
+        import_path(p)
+    with SessionLocal() as db:
+        assert db.get(Ownership, (70793, 999001)) is not None
